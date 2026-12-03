@@ -1,0 +1,48 @@
+{
+  "entities": {
+    "SamitiStore": {
+      "title": "SamitiStore",
+      "description": "Tenant-isolated store document for Samiti Manager (dhd.orsit.xyz) containing organization settings, members, payments, income/expense entries, user accounts, and license status.",
+      "type": "object",
+      "properties": {
+        "settings": {
+          "type": "object",
+          "description": "Organization header, address, contact numbers, receipt footer note, share price, logo, and signature."
+        },
+        "members": {
+          "type": "array",
+          "description": "Bounded list of organization members (max 5000)."
+        },
+        "payments": {
+          "type": "array",
+          "description": "Bounded list of member contribution receipt items (max 20000)."
+        },
+        "entries": {
+          "type": "array",
+          "description": "Bounded list of miscellaneous income and expense ledger entries (max 20000)."
+        },
+        "users": {
+          "type": "array",
+          "description": "Bounded list of application user accounts with role and feature permissions (min 1, max 200)."
+        },
+        "license": {
+          "type": "object",
+          "description": "Software license expiration metadata and scrolling notice configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "ISO timestamp of the latest store update."
+        }
+      },
+      "required": ["settings", "members", "payments", "entries", "users", "license"]
+    }
+  },
+  "firestore": {
+    "/samiti_store/{docId}": {
+      "schema": { "$ref": "#/entities/SamitiStore" },
+      "description": "Domain-isolated Samiti state document scoped strictly to dhd_orsit_xyz."
+    }
+  }
+}

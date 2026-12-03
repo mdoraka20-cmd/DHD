@@ -1,0 +1,95 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSettings(s) {
+      return s is map
+        && s.keys().hasAll(['heading', 'subheading', 'address', 'mobile', 'note', 'share_price'])
+        && s.keys().hasOnly([
+          'heading', 'subheading', 'address', 'mobile', 'note',
+          'share_price', 'logo', 'signature', 'reg_no', 'email'
+        ])
+        && s.heading is string && s.heading.size() <= 300
+        && s.subheading is string && s.subheading.size() <= 500
+        && s.address is string && s.address.size() <= 500
+        && s.mobile is string && s.mobile.size() <= 150
+        && s.note is string && s.note.size() <= 1000
+        && s.share_price is string && s.share_price.size() <= 50
+        && (!('logo' in s) || (s.logo is string && s.logo.size() <= 500000))
+        && (!('signature' in s) || (s.signature is string && s.signature.size() <= 500000))
+        && (!('reg_no' in s) || (s.reg_no is string && s.reg_no.size() <= 120))
+        && (!('email' in s) || (s.email is string && s.email.size() <= 150));
+    }
+
+    function isValidLicense(l) {
+      return l is map
+        && l.keys().hasAll(['expiry', 'days_left', 'expired', 'tampered', 'msg'])
+        && l.keys().hasOnly([
+          'expiry', 'days_left', 'expired', 'tampered', 'msg', 'show_scroll', 'scroll_text'
+        ])
+        && l.expiry is string && l.expiry.size() <= 32
+        && l.days_left is int
+        && l.expired is bool
+        && l.tampered is bool
+        && l.msg is string && l.msg.size() <= 1000
+        && (!('show_scroll' in l) || l.show_scroll is bool)
+        && (!('scroll_text' in l) || (l.scroll_text is string && l.scroll_text.size() <= 1000));
+    }
+
+    function isValidSamitiStore(data) {
+      return data.keys().hasAll(['settings', 'members', 'payments', 'entries', 'users', 'license'])
+        && data.keys().hasOnly([
+          'settings', 'members', 'payments', 'entries', 'users', 'license', 'updatedAt'
+        ])
+        && isValidSettings(data.settings)
+        && isValidLicense(data.license)
+        && data.members is list
+        && data.members.size() <= 5000
+        && (data.members.size() == 0 || data.members[0] is map)
+        && data.payments is list
+        && data.payments.size() <= 20000
+        && (data.payments.size() == 0 || data.payments[0] is map)
+        && data.entries is list
+        && data.entries.size() <= 20000
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.users is list
+        && data.users.size() >= 1
+        && data.users.size() <= 200
+        && data.users[0] is map
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    // Isolated Samiti Store scoped strictly to dhd.orsit.xyz
+    match /samiti_store/{docId} {
+      allow get: if isValidId(docId) && docId == 'dhd_orsit_xyz';
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && docId == 'dhd_orsit_xyz'
+        && isValidSamitiStore(incoming());
+      allow update: if isValidId(docId)
+        && docId == 'dhd_orsit_xyz'
+        && isValidSamitiStore(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'settings', 'members', 'payments', 'entries', 'users', 'license', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
