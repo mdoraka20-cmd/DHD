@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -33,6 +33,9 @@ export const IncomeExpenseView: React.FC<IncomeExpenseViewProps> = ({
   const { data, addEntry, updateEntry, deleteEntry, canDelete, lang, t } = useSamiti();
 
   const [activeType, setActiveType] = useState<'income' | 'expense'>(initialType);
+  useEffect(() => {
+    setActiveType(initialType);
+  }, [initialType]);
   const [searchQuery, setSearchQuery] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [dateFrom, setDateFrom] = useState('');

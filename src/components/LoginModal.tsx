@@ -58,7 +58,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       return;
     }
 
-    changePassword('admin', recoveryNewPass);
+    const adminAccount = data.users.find((u) => u.role === 'admin');
+    changePassword(adminAccount?.username || 'admin', recoveryNewPass);
     setForgotSuccess(
       lang === 'en'
         ? 'Admin password reset successfully! You can now log in with your new password.'
@@ -110,7 +111,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
     // Expected password: if user has a passwordHash, that MUST match strictly.
     // For admin, default password is 'admin' ONLY if no passwordHash has been set yet.
-    const expectedPassword = user.passwordHash || (cleanUser === 'admin' ? 'admin' : '');
+    const expectedPassword = user.passwordHash || (user.role === 'admin' ? 'admin' : '');
 
     if (expectedPassword) {
       if (password === expectedPassword) {

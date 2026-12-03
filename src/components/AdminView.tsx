@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Shield,
   UserPlus,
@@ -9,6 +9,11 @@ import {
   Power,
   CheckCircle2,
   AlertCircle,
+  Pencil,
+  Download,
+  Upload,
+  Database,
+  X,
 } from 'lucide-react';
 import { useSamiti } from '../context/SamitiContext';
 import { UserAccount, Permission } from '../types/samiti';
@@ -16,7 +21,7 @@ import { formatNumberWithLang } from '../utils/translations';
 import { ConfirmModal } from './ConfirmModal';
 
 interface AdminViewProps {
-  initialTab?: 'users' | 'lic' | 'wipe' | 'account';
+  initialTab?: 'users' | 'lic' | 'backup' | 'wipe' | 'account';
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) => {
@@ -25,21 +30,28 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
     currentUser,
     setCurrentUser,
     addUser,
+    editUserAccount,
     updateUser,
     deleteUser,
     changePassword,
     updateLicense,
     wipeData,
+    restoreBackup,
+    resetToDemo,
     lang,
     t,
   } = useSamiti();
 
   const isAdmin = currentUser?.role === 'admin';
-  const [activeTab, setActiveTab] = useState<'users' | 'lic' | 'wipe' | 'account'>(
+  const [activeTab, setActiveTab] = useState<'users' | 'lic' | 'backup' | 'wipe' | 'account'>(
     isAdmin ? initialTab : 'account'
   );
   const [toastMessage, setToastMessage] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
+
+  useEffect(() => {
+    setActiveTab(isAdmin ? initialTab : 'account');
+  }, [initialTab, isAdmin]);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -65,6 +77,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
     data.license.scroll_text ?? ''
   );
 
+  useEffect(() => {
+    setLicExpiry(data.license.expiry);
+    setLicMsg(data.license.msg);
+    setShowScrollNotice(data.license.show_scroll ?? true);
+    setCustomScrollText(data.license.scroll_text ?? '');
+  }, [data.license]);
+
   // Wipe Form State
   const [wipeMembers, setWipeMembers] = useState(false);
   const [wipePayments, setWipePayments] = useState(false);
@@ -80,6 +99,16 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
 
   // Delete User Modal State
   const [deleteUserTarget, setDeleteUserTarget] = useState<string | null>(null);
+
+  // Edit User (Rename + Permissions) Modal State
+  const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editPerms, setEditPerms] = useState<Permission[]>([]);
+  const [editCanDelete, setEditCanDelete] = useState(false);
+  const [editUserError, setEditUserError] = useState('');
+
+  // Confirm Demo Reset Modal State (Admin Only)
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   const permissionLabels: Record<Permission, string> = {
     members: lang === 'en' ? 'Members List' : 'সদস্য তালিকা',
@@ -138,7 +167,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
       setFormError(lang === 'en' ? 'Select at least one category to wipe' : 'কমপক্ষে একটি ক্যাটাগরি নির্বাচন করুন');
       return;
     }
-    const adminUser = data.users.find((u) => u.username === 'admin');
+    const adminUser = data.users.find((u) => u.role === 'admin');
     const currentAdminPass = adminUser?.passwordHash || 'admin';
     if (wipePass !== currentAdminPass) {
       setFormError(
@@ -184,7 +213,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
 
     const targetUser = currentUser?.username || 'admin';
     const userInDb = data.users.find((u) => u.username === targetUser);
-    const expectedCurrentPass = userInDb?.passwordHash || (targetUser === 'admin' ? 'admin' : '');
+    const expectedCurrentPass = userInDb?.passwordHash || (userInDb?.role === 'admin' ? 'admin' : '');
 
     // Check old password if existing password is set
     if (expectedCurrentPass) {
@@ -232,6 +261,118 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
     triggerToast(msg);
   };
 
+  // Edit User Modal Handlers
+  const openEditUserModal = (user: UserAccount) => {
+    setEditingUser(user);
+    setEditUsername(user.username);
+    setEditPerms(user.perms || []);
+    setEditCanDelete(Boolean(user.can_delete));
+    setEditUserError('');
+  };
+
+  const handleToggleEditPerm = (perm: Permission) => {
+    setEditPerms((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const handleSaveEditUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser || !isAdmin) return;
+    setEditUserError('');
+
+    const cleanNew = editUsername.trim().toLowerCase();
+    if (!cleanNew || cleanNew.length < 2) {
+      setEditUserError(
+        lang === 'en'
+          ? 'Username must be at least 2 characters.'
+          : 'ইউজার নেম কমপক্ষে ২ অক্ষরের হতে হবে।'
+      );
+      return;
+    }
+
+    const ok = editUserAccount(
+      editingUser.username,
+      cleanNew,
+      editingUser.role !== 'admin'
+        ? { perms: editPerms, can_delete: editCanDelete }
+        : undefined
+    );
+    if (!ok) {
+      setEditUserError(
+        lang === 'en'
+          ? 'This username already exists or is invalid.'
+          : 'এই ইউজার নেমটি ইতিমধ্যে ব্যবহৃত হয়েছে বা সঠিক নয়।'
+      );
+      return;
+    }
+
+    setEditingUser(null);
+    triggerToast(
+      lang === 'en'
+        ? `User updated to "${cleanNew}" successfully!`
+        : `ইউজার তথ্য "${cleanNew}" নামে সফলভাবে আপডেট হয়েছে!`
+    );
+  };
+
+  // Backup, Restore & Reset Handlers (Admin Only)
+  const handleDownloadBackup = () => {
+    if (!isAdmin) return;
+    const timestamp = new Date()
+      .toISOString()
+      .replace(/[-:T]/g, '')
+      .slice(0, 14);
+    const filename = `samiti_backup_${timestamp}.json`;
+    const jsonStr = JSON.stringify(data, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    triggerToast(lang === 'en' ? 'Backup file downloaded!' : 'ব্যাকআপ ফাইল ডাউনলোড সম্পন্ন!');
+  };
+
+  const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isAdmin) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        const ok = restoreBackup(parsed);
+        if (ok) {
+          triggerToast(
+            lang === 'en'
+              ? 'Backup restored successfully!'
+              : 'ব্যাকআপ সফলভাবে রিস্টোর হয়েছে!'
+          );
+        } else {
+          triggerToast(
+            lang === 'en'
+              ? 'Invalid backup format. Please select a valid JSON backup file.'
+              : 'ভুল ফাইল ফরম্যাট। অনুগ্রহ করে একটি সঠিক ব্যাকআপ ফাইল নির্বাচন করুন।'
+          );
+        }
+      } catch {
+        triggerToast(lang === 'en' ? 'Failed to read file.' : 'ফাইলটি পড়তে সমস্যা হয়েছে।');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleConfirmResetDemo = () => {
+    if (!isAdmin) return;
+    resetToDemo();
+    setShowResetConfirm(false);
+    triggerToast(lang === 'en' ? 'Demo data loaded!' : 'ডেমো ডাটা লোড হয়েছে!');
+  };
+
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
@@ -271,6 +412,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
           {[
             { key: 'users', label: t('tabUserAccess') },
             { key: 'lic', label: t('tabLicenseRenewal') },
+            { key: 'backup', label: t('tabBackupReset') },
             { key: 'account', label: t('tabChangePassword') },
             { key: 'wipe', label: t('tabDataWipe') },
           ].map((tab) => (
@@ -472,6 +614,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
+                            {/* Edit User Name / Permissions (Available for ALL users including Admin) */}
+                            <button
+                              onClick={() => openEditUserModal(u)}
+                              className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded text-xs font-semibold cursor-pointer flex items-center gap-1"
+                              title={lang === 'en' ? 'Edit Username / Details' : 'নাম ও তথ্য এডিট করুন'}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{lang === 'en' ? 'Edit' : 'এডিট'}</span>
+                            </button>
                             {/* Switch active session simulator */}
                             <button
                               onClick={() => {
@@ -730,6 +881,98 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
       )}
 
       {/* ======================================================== */}
+      {/* TAB 2B: BACKUP, RESTORE & DEMO RESET (ADMIN ONLY)        */}
+      {/* ======================================================== */}
+      {isAdmin && activeTab === 'backup' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                <Database className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-base text-slate-900">
+                    {lang === 'en' ? 'Database Backup, Restore & Reset' : 'ডাটাবেজ ব্যাকআপ, রিস্টোর ও রিসেট'}
+                  </h3>
+                  <span className="text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                    {t('adminOnlyBadge')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'en'
+                    ? 'Restricted to Administrators only. Non-admin users cannot export, restore, or reset system data.'
+                    : 'এই অপশনটি শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত। অন্য কোনো ইউজার ব্যাকআপ বা রিসেট করতে পারবেন না।'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Backup Download */}
+            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900 text-base mb-1">{t('backupDownloadTitle')}</h3>
+                <p className="text-xs text-slate-500 leading-relaxed mb-4">
+                  {t('backupDownloadDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="w-full py-2.5 bg-indigo-900 hover:bg-indigo-800 text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t('downloadBackupBtn')}</span>
+              </button>
+            </div>
+
+            {/* Backup Restore */}
+            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900 text-base mb-1">{t('backupRestoreTitle')}</h3>
+                <p className="text-xs text-slate-500 leading-relaxed mb-4">
+                  {t('backupRestoreDesc')}
+                </p>
+              </div>
+              <div>
+                <label className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs text-center">
+                  <Upload className="w-4 h-4" />
+                  <span>{t('uploadBackupBtn')}</span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={handleRestoreFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Reset to Demo Data */}
+          <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 shadow-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <h4 className="font-bold text-amber-900 text-sm flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" />
+                <span>{t('resetDemoTitle')}</span>
+              </h4>
+              <p className="text-xs text-amber-800 mt-0.5">
+                {t('resetDemoDesc')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowResetConfirm(true)}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
+            >
+              {t('loadDemoBtn')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
       {/* TAB 3: PASSWORD CHANGE                                   */}
       {/* ======================================================== */}
       {(!isAdmin || activeTab === 'account') && (
@@ -927,6 +1170,121 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
         </form>
       )}
 
+      {/* EDIT USER MODAL (ADMIN ONLY — RENAME ANY USER + PERMISSIONS) */}
+      {isAdmin && editingUser && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-indigo-700" />
+                <span>
+                  {lang === 'en' ? 'Edit User Account' : 'ইউজার নাম ও তথ্য সম্পাদনা'}
+                </span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditUser} className="p-6 space-y-4">
+              {editUserError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{editUserError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {lang === 'en' ? 'Username *' : 'ইউজার নেম *'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editUsername}
+                  onChange={(e) => {
+                    setEditUsername(e.target.value);
+                    setEditUserError('');
+                  }}
+                  placeholder={lang === 'en' ? 'Enter username' : 'ইউজার নেম লিখুন'}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:bg-white focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {lang === 'en'
+                    ? 'Note: Login uses lowercase username. Changing this updates the login username immediately.'
+                    : 'লগইন করার সময় ছোট হাতের অক্ষরে এই নতুন ইউজার নেমটি ব্যবহার করতে হবে।'}
+                </p>
+              </div>
+
+              {editingUser.role !== 'admin' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-2">
+                      {t('permissionsLabel')}
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {(Object.keys(permissionLabels) as Permission[]).map((pKey) => {
+                        const checked = editPerms.includes(pKey);
+                        return (
+                          <label
+                            key={pKey}
+                            className={`flex items-center gap-2 p-2 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleEditPerm(pKey)}
+                              className="rounded text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span>{permissionLabels[pKey]}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="pt-1">
+                    <label className="flex items-center gap-2 text-xs font-bold text-rose-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editCanDelete}
+                        onChange={(e) => setEditCanDelete(e.target.checked)}
+                        className="rounded text-rose-600 focus:ring-rose-500"
+                      />
+                      <span>{t('deletePermissionCheck')}</span>
+                    </label>
+                  </div>
+                </>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  {t('cancelBtn')}
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-900 hover:bg-indigo-800 text-white rounded-lg text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  {t('saveChangesBtn')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* CONFIRM DELETE USER MODAL */}
       {deleteUserTarget && (
         <ConfirmModal
@@ -941,6 +1299,22 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialTab = 'users' }) =>
           confirmLabel={lang === 'en' ? 'Yes, Delete User' : 'হ্যাঁ, ইউজার মুছুন'}
           onConfirm={handleConfirmDeleteUser}
           onCancel={() => setDeleteUserTarget(null)}
+        />
+      )}
+
+      {/* CONFIRM RESET DEMO MODAL (ADMIN ONLY) */}
+      {isAdmin && showResetConfirm && (
+        <ConfirmModal
+          isOpen={true}
+          title={t('resetDemoTitle')}
+          message={
+            lang === 'en'
+              ? 'Warning: Reloading sample demo data will reset current records to the default demo state. Do you want to proceed?'
+              : 'সতর্কতা: নমুনা ডেমো ডাটা লোড করলে বর্তমান হিসাব প্রাথমিক নমুনা তথ্যে পরিবর্তিত হবে। আপনি কি এগিয়ে যেতে চান?'
+          }
+          confirmLabel={lang === 'en' ? 'Yes, Load Demo Data' : 'হ্যাঁ, ডেমো ডাটা লোড করুন'}
+          onConfirm={handleConfirmResetDemo}
+          onCancel={() => setShowResetConfirm(false)}
         />
       )}
 

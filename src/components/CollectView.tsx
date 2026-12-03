@@ -56,6 +56,9 @@ export const CollectView: React.FC<CollectViewProps> = ({
   const [selectedMemberId, setSelectedMemberId] = useState<number | ''>(
     initialMemberId || (activeMembers[0]?.id ?? '')
   );
+  const [localEditingReceiptId, setLocalEditingReceiptId] = useState<number | null>(
+    editingReceiptId ?? null
+  );
 
   // Receipt Form States
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -96,10 +99,15 @@ export const CollectView: React.FC<CollectViewProps> = ({
   // Receipts Table Search
   const [tableSearch, setTableSearch] = useState('');
 
+  // Sync prop editingReceiptId
+  useEffect(() => {
+    setLocalEditingReceiptId(editingReceiptId ?? null);
+  }, [editingReceiptId]);
+
   // Handle Edit mode initialization
   useEffect(() => {
-    if (editingReceiptId) {
-      const existing = data.payments.filter((p) => p.receipt_id === editingReceiptId);
+    if (localEditingReceiptId) {
+      const existing = data.payments.filter((p) => p.receipt_id === localEditingReceiptId);
       if (existing.length > 0) {
         const first = existing[0];
         setSelectedMemberId(first.member_id);
@@ -119,14 +127,20 @@ export const CollectView: React.FC<CollectViewProps> = ({
         );
       }
     }
-  }, [editingReceiptId, data.payments]);
+  }, [localEditingReceiptId, data.payments]);
 
-  // Sync initial member if passed
+  // Sync initial member if passed or fallback if members list changed remotely
   useEffect(() => {
     if (initialMemberId) {
       setSelectedMemberId(initialMemberId);
+      return;
     }
-  }, [initialMemberId]);
+    if (selectedMemberId && !data.members.some((m) => m.id === selectedMemberId)) {
+      setSelectedMemberId(activeMembers[0]?.id ?? '');
+    } else if (!selectedMemberId && activeMembers.length > 0) {
+      setSelectedMemberId(activeMembers[0].id);
+    }
+  }, [initialMemberId, data.members]);
 
   const selectedMember = data.members.find((m) => m.id === selectedMemberId);
 
@@ -251,22 +265,36 @@ export const CollectView: React.FC<CollectViewProps> = ({
       }
     }
 
-    if (editingReceiptId) {
+    if (localEditingReceiptId) {
+      const targetId = localEditingReceiptId;
       updateReceipt(
-        editingReceiptId,
+        targetId,
         Number(selectedMemberId),
         paymentMethod,
         receiptDate,
         comment,
         items
       );
+      setLocalEditingReceiptId(null);
       if (onClearEdit) onClearEdit();
+      setComment('');
+      setItems([
+        {
+          category: 'chanda',
+          month: curMonth,
+          description: getDefaultChandaDesc(curMonth),
+          qty: 1,
+          price: defaultSharePrice,
+          late_fee: 0,
+          auto: true,
+        },
+      ]);
       triggerToast(
         lang === 'en'
-          ? `Receipt #${editingReceiptId} updated!`
-          : `রিসিট #${editingReceiptId} সফলভাবে আপডেট হয়েছে!`
+          ? `Receipt #${targetId} updated!`
+          : `রিসিট #${targetId} সফলভাবে আপডেট হয়েছে!`
       );
-      onViewReceipt(editingReceiptId);
+      onViewReceipt(targetId);
     } else {
       const newReceiptId = addReceipt(
         Number(selectedMemberId),
@@ -348,8 +376,8 @@ export const CollectView: React.FC<CollectViewProps> = ({
           <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <Receipt className="w-6 h-6 text-emerald-700" />
             <span>
-              {editingReceiptId
-                ? `${t('editReceiptTitle')} #${formatReceiptId(editingReceiptId)}`
+              {localEditingReceiptId
+                ? `${t('editReceiptTitle')} #${formatReceiptId(localEditingReceiptId)}`
                 : t('moneyReceiptTitle')}
             </span>
           </h2>
@@ -358,10 +386,13 @@ export const CollectView: React.FC<CollectViewProps> = ({
           </p>
         </div>
 
-        {editingReceiptId && (
+        {localEditingReceiptId && (
           <button
+            type="button"
             onClick={() => {
+              setLocalEditingReceiptId(null);
               if (onClearEdit) onClearEdit();
+              setComment('');
               setItems([
                 {
                   category: 'chanda',
@@ -651,7 +682,7 @@ export const CollectView: React.FC<CollectViewProps> = ({
               className="w-full sm:w-auto px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm font-bold shadow-md transition cursor-pointer flex items-center justify-center gap-2"
             >
               <CheckCircle2 className="w-5 h-5" />
-              <span>{editingReceiptId ? `💾 ${t('saveChangesBtn')}` : t('completeDepositBtn')}</span>
+              <span>{localEditingReceiptId ? `💾 ${t('saveChangesBtn')}` : t('completeDepositBtn')}</span>
             </button>
           </div>
         </div>
@@ -749,12 +780,14 @@ export const CollectView: React.FC<CollectViewProps> = ({
                             <span>{t('viewReceiptBtn')}</span>
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
-                              // Trigger edit
+                              // Trigger edit mode for existing receipt
                               const ex = data.payments.filter(
                                 (p) => p.receipt_id === rcpt.receipt_id
                               );
                               if (ex.length > 0) {
+                                setLocalEditingReceiptId(rcpt.receipt_id);
                                 setSelectedMemberId(ex[0].member_id);
                                 setPaymentMethod(ex[0].method);
                                 setReceiptDate(ex[0].date);

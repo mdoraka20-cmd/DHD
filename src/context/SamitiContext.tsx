@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -63,6 +63,12 @@ interface SamitiContextType {
   resetToDemo: () => void;
   // User Management
   addUser: (username: string, perms: string[], canDelete: boolean) => boolean;
+  renameUser: (oldUsername: string, newUsername: string) => boolean;
+  editUserAccount: (
+    oldUsername: string,
+    newUsername: string,
+    updates?: Partial<UserAccount>
+  ) => boolean;
   updateUser: (username: string, updates: Partial<UserAccount>) => void;
   deleteUser: (username: string) => void;
   changePassword: (username: string, newPasswordHash: string) => void;
@@ -356,7 +362,8 @@ const getDefaultStoreData = (): SamitiStoreData => ({
 const checkLicense = (lic: LicenseInfo): LicenseInfo => {
   const today = new Date();
   const exp = new Date(lic.expiry);
-  const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const rawDiff = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = Number.isFinite(rawDiff) ? Math.trunc(rawDiff) : 0;
   return {
     ...lic,
     days_left: diffDays,
@@ -364,16 +371,46 @@ const checkLicense = (lic: LicenseInfo): LicenseInfo => {
   };
 };
 
-// Ensure outgoing payload adheres to volumetric bounds defined in firebase-blueprint.json
-const sanitizeStorePayload = (payload: SamitiStoreData) => ({
-  settings: payload.settings || { ...DEFAULT_SETTINGS },
-  members: Array.isArray(payload.members) ? payload.members.slice(0, 5000) : [],
-  payments: Array.isArray(payload.payments) ? payload.payments.slice(0, 20000) : [],
-  entries: Array.isArray(payload.entries) ? payload.entries.slice(0, 20000) : [],
-  users: Array.isArray(payload.users) && payload.users.length > 0 ? payload.users.slice(0, 200) : [...DEFAULT_USERS],
-  license: payload.license || { ...DEFAULT_LICENSE },
-  updatedAt: new Date().toISOString().slice(0, 64),
-});
+// Ensure outgoing payload strictly adheres to firestore.rules & firebase-blueprint.json
+const sanitizeStorePayload = (payload: SamitiStoreData) => {
+  const rawSettings = payload.settings || DEFAULT_SETTINGS;
+  const safeSettings: Settings = {
+    heading: String(rawSettings.heading ?? DEFAULT_SETTINGS.heading).slice(0, 300),
+    subheading: String(rawSettings.subheading ?? '').slice(0, 500),
+    address: String(rawSettings.address ?? '').slice(0, 500),
+    mobile: String(rawSettings.mobile ?? '').slice(0, 150),
+    note: String(rawSettings.note ?? '').slice(0, 1000),
+    share_price: String(rawSettings.share_price ?? '500').slice(0, 50),
+    logo: String(rawSettings.logo ?? '').slice(0, 500000),
+    signature: String(rawSettings.signature ?? '').slice(0, 500000),
+    reg_no: String(rawSettings.reg_no ?? '').slice(0, 120),
+    email: String(rawSettings.email ?? '').slice(0, 150),
+  };
+
+  const rawLic = checkLicense(payload.license || DEFAULT_LICENSE);
+  const safeLicense: LicenseInfo = {
+    expiry: String(rawLic.expiry ?? getInitialExpiry()).slice(0, 32),
+    days_left: Number.isFinite(rawLic.days_left) ? Math.trunc(rawLic.days_left) : 0,
+    expired: Boolean(rawLic.expired),
+    tampered: Boolean(rawLic.tampered),
+    msg: String(rawLic.msg ?? DEFAULT_LICENSE.msg).slice(0, 1000),
+    show_scroll: rawLic.show_scroll !== undefined ? Boolean(rawLic.show_scroll) : true,
+    scroll_text: String(rawLic.scroll_text ?? '').slice(0, 1000),
+  };
+
+  return {
+    settings: safeSettings,
+    members: Array.isArray(payload.members) ? payload.members.slice(0, 5000) : [],
+    payments: Array.isArray(payload.payments) ? payload.payments.slice(0, 20000) : [],
+    entries: Array.isArray(payload.entries) ? payload.entries.slice(0, 20000) : [],
+    users:
+      Array.isArray(payload.users) && payload.users.length > 0
+        ? payload.users.slice(0, 200)
+        : [...DEFAULT_USERS],
+    license: safeLicense,
+    updatedAt: new Date().toISOString().slice(0, 64),
+  };
+};
 
 const SamitiContext = createContext<SamitiContextType | undefined>(undefined);
 
@@ -388,7 +425,7 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         if (Array.isArray(parsed.users)) {
           parsed.users = parsed.users.map((u: UserAccount) => {
-            if (u.username === 'admin' && !u.passwordHash) {
+            if (u.role === 'admin' && !u.passwordHash) {
               return { ...u, passwordHash: 'admin' };
             }
             return u;
@@ -401,6 +438,11 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     return getDefaultStoreData();
   });
+
+  const dataRef = useRef<SamitiStoreData>(data);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   // Screen requires manual login on each visit
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
@@ -434,25 +476,28 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
       setDoc(docRef, sanitizeStorePayload(nextData)).catch((err) => {
-        handleFirestoreError(err, OperationType.WRITE, FIRESTORE_DOC_PATH);
+        try {
+          handleFirestoreError(err, OperationType.WRITE, FIRESTORE_DOC_PATH);
+        } catch (loggedErr) {
+          console.error('Cloud sync failed (local copy preserved):', loggedErr);
+        }
       });
     } catch (err) {
       console.error('Error invoking Firestore write:', err);
     }
   };
 
-  // Unified updater for local state, localStorage, and Firestore cloud
+  // Unified atomic updater for dataRef, React state, localStorage, and Firestore cloud
   const updateData = (updater: (prev: SamitiStoreData) => SamitiStoreData) => {
-    setData((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch (e) {
-        console.error('Failed to save to localStorage', e);
-      }
-      saveToCloud(next);
-      return next;
-    });
+    const next = updater(dataRef.current);
+    dataRef.current = next;
+    setData(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch (e) {
+      console.error('Failed to save to localStorage', e);
+    }
+    saveToCloud(next);
   };
 
   // Real-time synchronization across all tabs, browsers, IPs, and mobile devices for this domain scope
@@ -462,6 +507,10 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       docRef,
       (docSnap) => {
         if (docSnap.exists()) {
+          // Skip redundant local echo while keeping remote updates instant
+          if (docSnap.metadata.hasPendingWrites) {
+            return;
+          }
           const cloudData = docSnap.data() as any;
           if (cloudData && Array.isArray(cloudData.users)) {
             const syncedData: SamitiStoreData = {
@@ -475,31 +524,77 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
             // Ensure admin has default password if unassigned
             syncedData.users = syncedData.users.map((u: UserAccount) => {
-              if (u.username === 'admin' && !u.passwordHash) {
+              if (u.role === 'admin' && !u.passwordHash) {
                 return { ...u, passwordHash: 'admin' };
               }
               return u;
             });
 
+            dataRef.current = syncedData;
             setData(syncedData);
             try {
               localStorage.setItem(STORAGE_KEY, JSON.stringify(syncedData));
             } catch {}
+
+            // Sync active user session permissions / active status immediately
+            setCurrentUser((prevUser) => {
+              if (!prevUser) return null;
+              const matched = syncedData.users.find((u) => u.username === prevUser.username);
+              if (matched) {
+                return matched.active ? matched : null;
+              }
+              return null;
+            });
           }
-        } else {
-          // Cloud document does not exist yet: seed initial store data to Firestore
-          const initial = data.users.length > 0 ? data : getDefaultStoreData();
+        } else if (!docSnap.metadata.fromCache) {
+          // Cloud document truly does not exist on server yet: seed initial store data
+          const initial = dataRef.current.users.length > 0 ? dataRef.current : getDefaultStoreData();
           setDoc(docRef, sanitizeStorePayload(initial)).catch((err) => {
-            handleFirestoreError(err, OperationType.WRITE, FIRESTORE_DOC_PATH);
+            try {
+              handleFirestoreError(err, OperationType.WRITE, FIRESTORE_DOC_PATH);
+            } catch (loggedErr) {
+              console.error('Initial cloud seed failed:', loggedErr);
+            }
           });
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, FIRESTORE_DOC_PATH);
+        try {
+          handleFirestoreError(error, OperationType.GET, FIRESTORE_DOC_PATH);
+        } catch (loggedErr) {
+          console.error('Cloud listener error:', loggedErr);
+        }
       }
     );
 
-    return () => unsub();
+    // Same-browser cross-tab instant sync fallback
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed && Array.isArray(parsed.users)) {
+            if (parsed.license?.expiry) {
+              parsed.license = checkLicense(parsed.license);
+            }
+            dataRef.current = parsed;
+            setData(parsed);
+            setCurrentUser((prevUser) => {
+              if (!prevUser) return null;
+              const matched = parsed.users.find((u: UserAccount) => u.username === prevUser.username);
+              return matched && matched.active ? matched : null;
+            });
+          }
+        } catch {}
+      } else if (e.key === LANG_STORAGE_KEY && (e.newValue === 'bn' || e.newValue === 'en')) {
+        setLangState(e.newValue);
+      }
+    };
+    window.addEventListener('storage', handleStorageSync);
+
+    return () => {
+      unsub();
+      window.removeEventListener('storage', handleStorageSync);
+    };
   }, []);
 
   const can = (perm: string): boolean => {
@@ -743,6 +838,7 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const restoreBackup = (importedData: SamitiStoreData): boolean => {
+    if (currentUser?.role !== 'admin') return false;
     try {
       if (
         !importedData ||
@@ -752,15 +848,23 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ) {
         return false;
       }
+      const restoredUsers =
+        Array.isArray(importedData.users) && importedData.users.length > 0
+          ? importedData.users
+          : DEFAULT_USERS;
       const full = {
         settings: { ...DEFAULT_SETTINGS, ...importedData.settings },
         members: importedData.members,
         payments: importedData.payments,
         entries: importedData.entries || [],
-        users: importedData.users || DEFAULT_USERS,
+        users: restoredUsers,
         license: checkLicense(importedData.license || DEFAULT_LICENSE),
       };
       updateData(() => full);
+      const restoredAdmin = restoredUsers.find((u) => u.role === 'admin') || restoredUsers[0];
+      if (restoredAdmin) {
+        setCurrentUser(restoredAdmin);
+      }
       return true;
     } catch {
       return false;
@@ -768,6 +872,7 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const resetToDemo = () => {
+    if (currentUser?.role !== 'admin') return;
     const demo = getDefaultStoreData();
     updateData(() => demo);
     setCurrentUser(demo.users[0]);
@@ -776,7 +881,7 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // User Management
   const addUser = (username: string, perms: string[], canDel: boolean): boolean => {
     const cleanUser = username.trim().toLowerCase();
-    if (!cleanUser || cleanUser === 'admin' || data.users.some((u) => u.username === cleanUser)) {
+    if (!cleanUser || data.users.some((u) => u.username === cleanUser)) {
       return false;
     }
     const newUser: UserAccount = {
@@ -795,15 +900,47 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return true;
   };
 
+  const editUserAccount = (
+    oldUsername: string,
+    newUsername: string,
+    updates?: Partial<UserAccount>
+  ): boolean => {
+    const cleanNew = newUsername.trim().toLowerCase();
+    if (!cleanNew || cleanNew.length < 2) {
+      return false;
+    }
+    if (dataRef.current.users.some((u) => u.username === cleanNew && u.username !== oldUsername)) {
+      return false;
+    }
+    updateData((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.username === oldUsername ? { ...u, ...updates, username: cleanNew } : u
+      ),
+    }));
+    setCurrentUser((prev) =>
+      prev && prev.username === oldUsername ? { ...prev, ...updates, username: cleanNew } : prev
+    );
+    return true;
+  };
+
+  const renameUser = (oldUsername: string, newUsername: string): boolean => {
+    return editUserAccount(oldUsername, newUsername);
+  };
+
   const updateUser = (username: string, updates: Partial<UserAccount>) => {
     updateData((prev) => ({
       ...prev,
       users: prev.users.map((u) => (u.username === username ? { ...u, ...updates } : u)),
     }));
+    setCurrentUser((prev) =>
+      prev && prev.username === username ? { ...prev, ...updates } : prev
+    );
   };
 
   const deleteUser = (username: string) => {
-    if (username === 'admin') return;
+    const target = data.users.find((u) => u.username === username);
+    if (!target || target.role === 'admin') return;
     updateData((prev) => ({
       ...prev,
       users: prev.users.filter((u) => u.username !== username),
@@ -856,6 +993,8 @@ export const SamitiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         restoreBackup,
         resetToDemo,
         addUser,
+        renameUser,
+        editUserAccount,
         updateUser,
         deleteUser,
         changePassword,

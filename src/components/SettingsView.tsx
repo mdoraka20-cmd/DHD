@@ -1,19 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings as SettingsIcon,
   Save,
-  Upload,
-  Download,
   Trash2,
   Image as ImageIcon,
   CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
 import { useSamiti } from '../context/SamitiContext';
-import { ConfirmModal } from './ConfirmModal';
 
 export const SettingsView: React.FC = () => {
-  const { data, currentUser, updateSettings, restoreBackup, resetToDemo, lang, t } = useSamiti();
+  const { data, currentUser, updateSettings, lang, t } = useSamiti();
   const isAdmin = currentUser?.role === 'admin';
 
   const [heading, setHeading] = useState(data.settings.heading);
@@ -28,8 +24,17 @@ export const SettingsView: React.FC = () => {
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
 
-  // Confirm demo reset modal
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  useEffect(() => {
+    setHeading(data.settings.heading);
+    setSubheading(data.settings.subheading || '');
+    setAddress(data.settings.address);
+    setMobile(data.settings.mobile);
+    setEmail(data.settings.email || '');
+    setSharePrice(data.settings.share_price || '');
+    setNote(data.settings.note);
+    setLogo(data.settings.logo || '');
+    setSignature(data.settings.signature || '');
+  }, [data.settings]);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -44,7 +49,38 @@ export const SettingsView: React.FC = () => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setter(reader.result as string);
+      const rawDataUrl = reader.result as string;
+      if (rawDataUrl.length <= 280000) {
+        setter(rawDataUrl);
+        return;
+      }
+      // Resize oversized images cleanly so Firestore real-time sync always succeeds
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 500;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/png');
+          setter(compressed.length <= 450000 ? compressed : canvas.toDataURL('image/jpeg', 0.8));
+        } else {
+          setter(rawDataUrl.slice(0, 450000));
+        }
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -81,63 +117,6 @@ export const SettingsView: React.FC = () => {
     setSignature('');
     updateSettings({ signature: '' });
     triggerToast(lang === 'en' ? 'Signature removed.' : 'স্বাক্ষর মুছে ফেলা হয়েছে।');
-  };
-
-  const handleDownloadBackup = () => {
-    if (!isAdmin) return;
-    const timestamp = new Date()
-      .toISOString()
-      .replace(/[-:T]/g, '')
-      .slice(0, 14);
-    const filename = `samiti_backup_${timestamp}.json`;
-    const jsonStr = JSON.stringify(data, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    triggerToast(lang === 'en' ? 'Backup file downloaded!' : 'ব্যাকআপ ফাইল ডাউনলোড সম্পন্ন!');
-  };
-
-  const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isAdmin) return;
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const parsed = JSON.parse(event.target?.result as string);
-        const ok = restoreBackup(parsed);
-        if (ok) {
-          triggerToast(
-            lang === 'en'
-              ? 'Backup restored successfully!'
-              : 'ব্যাকআপ সফলভাবে রিস্টোর হয়েছে!'
-          );
-          setTimeout(() => window.location.reload(), 600);
-        } else {
-          triggerToast(
-            lang === 'en'
-              ? 'Invalid backup format. Please select a valid JSON backup file.'
-              : 'ভুল ফাইল ফরম্যাট। অনুগ্রহ করে একটি সঠিক ব্যাকআপ ফাইল নির্বাচন করুন।'
-          );
-        }
-      } catch {
-        triggerToast(lang === 'en' ? 'Failed to read file.' : 'ফাইলটি পড়তে সমস্যা হয়েছে।');
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  const handleConfirmResetDemo = () => {
-    if (!isAdmin) return;
-    resetToDemo();
-    setShowResetConfirm(false);
-    triggerToast(lang === 'en' ? 'Demo data loaded!' : 'ডেমো ডাটা লোড হয়েছে!');
   };
 
   return (
@@ -356,87 +335,6 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
       </form>
-
-      {/* Backup, Restore & Reset Sections (Admin Only) */}
-      {isAdmin && (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Backup Download */}
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base mb-1">{t('backupDownloadTitle')}</h3>
-                <p className="text-xs text-slate-500 leading-relaxed mb-4">
-                  {t('backupDownloadDesc')}
-                </p>
-              </div>
-              <button
-                onClick={handleDownloadBackup}
-                className="w-full py-2.5 bg-indigo-900 hover:bg-indigo-800 text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
-              >
-                <Download className="w-4 h-4" />
-                <span>{t('downloadBackupBtn')}</span>
-              </button>
-            </div>
-
-            {/* Backup Restore */}
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base mb-1">{t('backupRestoreTitle')}</h3>
-                <p className="text-xs text-slate-500 leading-relaxed mb-4">
-                  {t('backupRestoreDesc')}
-                </p>
-              </div>
-              <div>
-                <label className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs text-center">
-                  <Upload className="w-4 h-4" />
-                  <span>{t('uploadBackupBtn')}</span>
-                  <input
-                    type="file"
-                    accept=".json"
-                    onChange={handleRestoreFile}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* Reset to Demo Data */}
-          <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 shadow-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-            <div>
-              <h4 className="font-bold text-amber-900 text-sm flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4" />
-                <span>{t('resetDemoTitle')}</span>
-              </h4>
-              <p className="text-xs text-amber-800 mt-0.5">
-                {t('resetDemoDesc')}
-              </p>
-            </div>
-            <button
-              onClick={() => setShowResetConfirm(true)}
-              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
-            >
-              {t('loadDemoBtn')}
-            </button>
-          </div>
-
-          {/* CONFIRM RESET DEMO MODAL */}
-          {showResetConfirm && (
-            <ConfirmModal
-              isOpen={true}
-              title={t('resetDemoTitle')}
-              message={
-                lang === 'en'
-                  ? 'Warning: Reloading sample demo data will reset current records to the default demo state. Do you want to proceed?'
-                  : 'সতর্কতা: নমুনা ডেমো ডাটা লোড করলে বর্তমান হিসাব প্রাথমিক নমুনা তথ্যে পরিবর্তিত হবে। আপনি কি এগিয়ে যেতে চান?'
-              }
-              confirmLabel={lang === 'en' ? 'Yes, Load Demo Data' : 'হ্যাঁ, ডেমো ডাটা লোড করুন'}
-              onConfirm={handleConfirmResetDemo}
-              onCancel={() => setShowResetConfirm(false)}
-            />
-          )}
-        </>
-      )}
     </div>
   );
 };

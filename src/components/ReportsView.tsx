@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   FileText,
   Printer,
@@ -45,6 +45,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedMemberId, setSelectedMemberId] = useState<number>(
     initialMemberId || (data.members[0]?.id ?? 1)
   );
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveTab(initialSubTab as any);
+    }
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (initialMemberId) {
+      setSelectedMemberId(initialMemberId);
+      return;
+    }
+    if (data.members.length > 0 && !data.members.some((m) => m.id === selectedMemberId)) {
+      setSelectedMemberId(data.members[0].id);
+    }
+  }, [initialMemberId, data.members]);
 
   // Monthly Report state
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthIso());
